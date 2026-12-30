@@ -4,7 +4,8 @@ Exadas Real Estate & Construction — Automated Vertical Reel & YouTube Shorts R
 Runs on GitHub Actions (0 EUR / month, 0 load on Joomla shared hosting).
 - Fetches authenticated job spec from Joomla (com_exadassocial v1.5.0)
 - Renders crisp 1080x1920 30fps Full HD H.264 MP4 with smooth Ken Burns pan/zoom,
-  Greek & English Unicode lower-third overlays, Exadas closing card, crossfades, and optional music
+  permanent bottom-left Exadas logo badge, Greek & English Unicode lower-third overlays,
+  branded Exadas closing card (logo, property Ref, site, email, phone), crossfades, and optional music
 - Uploads MP4 back to Joomla in 1.5MB chunks (safe for any PHP upload_max_filesize)
 - Triggers atomic platform publish steps (YouTube Shorts, Facebook Reels, Instagram Reels)
 - Always triggers cleanup so temporary MP4 files never accumulate on the web server
@@ -28,8 +29,12 @@ WIDTH = 1080
 HEIGHT = 1920
 FPS = 30
 XFADE_SEC = 0.5
-OUTRO_SEC = 2.6
+OUTRO_SEC = 3.2
 CHUNK_BYTES = 1500 * 1024  # 1.5 MB chunks (safe even under 2MB PHP upload limits)
+
+SITE_URL = "www.exadas-crete.com"
+CONTACT_EMAIL = "info@exadas-crete.com"
+CONTACT_PHONE = "+30 28310 57735"
 
 USER_AGENT = "ExadasReelsWorker/1.5 (+https://www.exadas-crete.com)"
 
@@ -52,6 +57,68 @@ def find_font(bold: bool = False) -> str:
         if os.path.isfile(path):
             return path
     raise RuntimeError("No suitable Greek/Unicode TrueType font found on runner.")
+
+
+def find_logo_file() -> Path | None:
+    repo_root = Path(__file__).resolve().parent.parent
+    candidates = [
+        repo_root / "assets" / "logo.png",
+        repo_root / "logo.png",
+        repo_root / "assets" / "exadas_logo.png",
+        repo_root / "assets" / "logo.webp",
+    ]
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def paste_logo_card(
+    base_img: Image.Image,
+    logo_path: Path,
+    x: int,
+    y: int,
+    card_w: int,
+    card_h: int,
+    radius: int = 24,
+    pad: int = 16,
+    bg_alpha: int = 238,
+    border_w: int = 3,
+) -> None:
+    """Composite a crisp Exadas logo inside a frosted white rounded card with gold border."""
+    layer = Image.new("RGBA", base_img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+
+    d.rounded_rectangle(
+        [x + 4, y + 6, x + card_w + 4, y + card_h + 6],
+        radius=radius,
+        fill=(0, 0, 0, 85),
+    )
+    d.rounded_rectangle(
+        [x, y, x + card_w, y + card_h],
+        radius=radius,
+        fill=(255, 255, 255, bg_alpha),
+        outline=(196, 154, 40, 235),
+        width=border_w,
+    )
+
+    with Image.open(logo_path) as raw_logo:
+        logo = raw_logo.convert("RGBA")
+        max_w = max(1, card_w - pad * 2)
+        max_h = max(1, card_h - pad * 2)
+        scale = min(max_w / logo.width, max_h / logo.height)
+        nw = max(1, int(round(logo.width * scale)))
+        nh = max(1, int(round(logo.height * scale)))
+        logo = logo.resize((nw, nh), Image.Resampling.LANCZOS)
+        lx = x + (card_w - nw) // 2
+        ly = y + (card_h - nh) // 2
+        layer.alpha_composite(logo, (lx, ly))
+
+    if base_img.mode != "RGBA":
+        comp = Image.alpha_composite(base_img.convert("RGBA"), layer)
+        base_img.paste(comp.convert(base_img.mode))
+    else:
+        base_img.alpha_composite(layer)
 
 
 def joomla_url(base_url: str, task: str, params: dict) -> str:
@@ -148,12 +215,13 @@ def prepare_motion_canvas(img_path: Path, out_path: Path) -> tuple[int, int, str
         return im.size[0], im.size[1], mode
 
 
-def create_overlay_png(overlay: dict, out_path: Path) -> Path:
+def create_overlay_png(overlay: dict, out_path: Path, logo_path: Path | None = None) -> Path:
     """
     Create a sleek 1080x1920 transparent RGBA overlay with:
     - Subtle top & bottom dark gradients for clean legibility
     - Branded top pill badge (EXADAS • RETHYMNO CRETE)
-    - Clean lower-third title + subtitle positioned cleanly above Instagram/YouTube Shorts bottom UI (~320px safe zone)
+    - Clean lower-third title + subtitle
+    - Permanent Exadas logo badge at bottom-left, clear of Reels/Shorts bottom UI
     """
     img = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -162,13 +230,13 @@ def create_overlay_png(overlay: dict, out_path: Path) -> Path:
         alpha = int(125 * (1.0 - y / 260.0) ** 1.4)
         draw.line([(0, y), (WIDTH, y)], fill=(11, 29, 31, alpha))
 
-    for y in range(1220, HEIGHT):
-        prog = (y - 1220) / float(HEIGHT - 1220)
-        alpha = int(205 * (prog ** 1.25))
+    for y in range(1140, HEIGHT):
+        prog = (y - 1140) / float(HEIGHT - 1140)
+        alpha = int(215 * (prog ** 1.25))
         draw.line([(0, y), (WIDTH, y)], fill=(11, 29, 31, alpha))
 
     font_badge = ImageFont.truetype(find_font(bold=True), 28)
-    font_hook = ImageFont.truetype(find_font(bold=True), 54)
+    font_hook = ImageFont.truetype(find_font(bold=True), 52)
     font_sub = ImageFont.truetype(find_font(bold=False), 34)
 
     badge_text = (overlay.get("badge") or "EXADAS • RETHYMNO CRETE").strip().upper()
@@ -185,16 +253,24 @@ def create_overlay_png(overlay: dict, out_path: Path) -> Path:
         outline=(196, 154, 40, 235),
         width=3,
     )
-    draw.text((x0 + pad_x, y0 + pad_y - 3), badge_text, font=font_badge, fill=(243, 198, 79, 255))
+    draw.text((x0 + pad_x - bbox[0], y0 + pad_y - bbox[1]), badge_text, font=font_badge, fill=(243, 198, 79, 255))
 
     hook_raw = (overlay.get("hook") or "Exadas Crete").strip()
     sub_raw = (overlay.get("subtitle") or "Rethymno, Crete • Since 2005").strip()
 
-    hook_lines = textwrap.wrap(hook_raw, width=26)[:2]
-    sub_lines = textwrap.wrap(sub_raw, width=40)[:2]
+    hook_lines = textwrap.wrap(hook_raw, width=25)[:2]
+    sub_lines = textwrap.wrap(sub_raw, width=38)[:2]
 
-    base_y = 1365
-    block_h = len(hook_lines) * 66 + len(sub_lines) * 46 + 24
+    block_h = len(hook_lines) * 64 + len(sub_lines) * 46 + 24
+
+    if logo_path and logo_path.is_file():
+        logo_card_w, logo_card_h = 166, 178
+        logo_x = 64
+        logo_y = 1475
+        base_y = logo_y - block_h - 30
+    else:
+        base_y = 1365
+
     draw.rounded_rectangle(
         [64, base_y, 76, base_y + block_h],
         radius=6,
@@ -203,64 +279,140 @@ def create_overlay_png(overlay: dict, out_path: Path) -> Path:
 
     cur_y = base_y + 2
     for line in hook_lines:
-        draw.text((100, cur_y + 2), line, font=font_hook, fill=(0, 0, 0, 150))
+        draw.text((100, cur_y + 2), line, font=font_hook, fill=(0, 0, 0, 160))
         draw.text((98, cur_y), line, font=font_hook, fill=(255, 255, 255, 255))
-        cur_y += 66
+        cur_y += 64
 
     cur_y += 12
     for line in sub_lines:
-        draw.text((100, cur_y + 2), line, font=font_sub, fill=(0, 0, 0, 150))
+        draw.text((100, cur_y + 2), line, font=font_sub, fill=(0, 0, 0, 160))
         draw.text((98, cur_y), line, font=font_sub, fill=(243, 198, 79, 255))
         cur_y += 46
+
+    if logo_path and logo_path.is_file():
+        paste_logo_card(
+            img,
+            logo_path,
+            x=logo_x,
+            y=logo_y,
+            card_w=logo_card_w,
+            card_h=logo_card_h,
+            radius=24,
+            pad=14,
+            bg_alpha=235,
+            border_w=3,
+        )
 
     img.save(out_path, "PNG")
     return out_path
 
 
-def create_outro_card_png(overlay: dict, out_path: Path) -> Path:
-    """Create a crisp branded Exadas 1080x1920 closing card."""
+def create_outro_card_png(
+    overlay: dict,
+    out_path: Path,
+    source_type: str = "",
+    source_ref: str = "",
+    logo_path: Path | None = None,
+) -> Path:
+    """Create a crisp branded Exadas 1080x1920 closing card with logo, Ref code, site, email & phone."""
     img = Image.new("RGB", (WIDTH, HEIGHT), (11, 29, 31))
     draw = ImageDraw.Draw(img)
 
     for y in range(HEIGHT):
         t = abs(y - HEIGHT * 0.45) / (HEIGHT * 0.55)
-        r = int(15 - 6 * t)
-        g = int(42 - 16 * t)
-        b = int(45 - 16 * t)
+        r = int(16 - 6 * t)
+        g = int(45 - 18 * t)
+        b = int(48 - 18 * t)
         draw.line([(0, y), (WIDTH, y)], fill=(max(6, r), max(16, g), max(18, b)))
 
-    draw.rounded_rectangle([54, 120, WIDTH - 54, HEIGHT - 120], radius=24, outline=(196, 154, 40), width=4)
+    draw.rounded_rectangle(
+        [54, 120, WIDTH - 54, HEIGHT - 120],
+        radius=28,
+        outline=(196, 154, 40),
+        width=4,
+    )
 
-    font_brand = ImageFont.truetype(find_font(bold=True), 86)
-    font_sub = ImageFont.truetype(find_font(bold=True), 34)
-    font_since = ImageFont.truetype(find_font(bold=False), 32)
-    font_cta = ImageFont.truetype(find_font(bold=True), 38)
-    font_phone = ImageFont.truetype(find_font(bold=False), 34)
+    font_brand = ImageFont.truetype(find_font(bold=True), 84)
+    font_sub = ImageFont.truetype(find_font(bold=True), 32)
+    font_since = ImageFont.truetype(find_font(bold=False), 30)
+    font_ref = ImageFont.truetype(find_font(bold=True), 35)
+    font_web = ImageFont.truetype(find_font(bold=True), 38)
+    font_email = ImageFont.truetype(find_font(bold=True), 35)
+    font_phone = ImageFont.truetype(find_font(bold=False), 32)
 
     def draw_centered(text: str, y: int, font, color):
         bb = draw.textbbox((0, 0), text, font=font)
         tw = bb[2] - bb[0]
-        draw.text(((WIDTH - tw) // 2, y), text, font=font, fill=color)
+        draw.text(((WIDTH - tw) // 2 - bb[0], y - bb[1]), text, font=font, fill=color)
+        return bb[3] - bb[1]
 
-    draw_centered("EXADAS", 690, font_brand, (243, 198, 79))
-    draw_centered("REAL ESTATE & CONSTRUCTION", 805, font_sub, (255, 255, 255))
-    draw.line([(WIDTH // 2 - 140, 880), (WIDTH // 2 + 140, 880)], fill=(196, 154, 40), width=4)
-    draw_centered("Rethymno, Crete  •  Since 2005", 915, font_since, (216, 228, 229))
+    if logo_path and logo_path.is_file():
+        card_w, card_h = 370, 390
+        card_x = (WIDTH - card_w) // 2
+        card_y = 380
+        paste_logo_card(
+            img,
+            logo_path,
+            x=card_x,
+            y=card_y,
+            card_w=card_w,
+            card_h=card_h,
+            radius=40,
+            pad=32,
+            bg_alpha=255,
+            border_w=4,
+        )
+        draw = ImageDraw.Draw(img)
+        cur_y = card_y + card_h + 56
+    else:
+        draw_centered("EXADAS", 540, font_brand, (243, 198, 79))
+        cur_y = 655
 
-    cta = (overlay.get("cta") or "www.exadas-crete.com").strip()
-    cta_parts = [p.strip() for p in cta.split("•") if p.strip()]
-    web_line = cta_parts[0] if cta_parts else "www.exadas-crete.com"
-    phone_line = cta_parts[1] if len(cta_parts) > 1 else "+30 28310 57735"
+    th = draw_centered("REAL ESTATE & CONSTRUCTION", cur_y, font_sub, (255, 255, 255))
+    cur_y += th + 28
+    draw.line([(WIDTH // 2 - 140, cur_y), (WIDTH // 2 + 140, cur_y)], fill=(196, 154, 40), width=4)
+    cur_y += 28
+    th = draw_centered("Rethymno, Crete  •  Since 2005", cur_y, font_since, (216, 228, 229))
+    cur_y += th + 62
 
-    bb = draw.textbbox((0, 0), web_line, font=font_cta)
+    clean_ref = str(source_ref or "").strip()
+    if source_type == "property" and clean_ref:
+        ref_text = f"ΚΩΔΙΚΟΣ ΑΚΙΝΗΤΟΥ / REF: {clean_ref}"
+    elif clean_ref:
+        ref_text = f"REF: {clean_ref[:28]}"
+    else:
+        ref_text = ""
+
+    if ref_text:
+        bb = draw.textbbox((0, 0), ref_text, font=font_ref)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        px, py = 40, 20
+        rx0 = (WIDTH - (tw + px * 2)) // 2
+        draw.rounded_rectangle(
+            [rx0, cur_y, rx0 + tw + px * 2, cur_y + th + py * 2],
+            radius=28,
+            fill=(16, 46, 50),
+            outline=(243, 198, 79),
+            width=3,
+        )
+        draw.text((rx0 + px - bb[0], cur_y + py - bb[1]), ref_text, font=font_ref, fill=(243, 198, 79))
+        cur_y += th + py * 2 + 48
+
+    bb = draw.textbbox((0, 0), SITE_URL, font=font_web)
     tw, th = bb[2] - bb[0], bb[3] - bb[1]
-    px, py = 46, 22
+    px, py = 54, 24
     rx0 = (WIDTH - (tw + px * 2)) // 2
-    ry0 = 1040
-    draw.rounded_rectangle([rx0, ry0, rx0 + tw + px * 2, ry0 + th + py * 2], radius=40, fill=(196, 154, 40))
-    draw.text((rx0 + px, ry0 + py - 4), web_line, font=font_cta, fill=(11, 29, 31))
+    draw.rounded_rectangle(
+        [rx0, cur_y, rx0 + tw + px * 2, cur_y + th + py * 2],
+        radius=44,
+        fill=(196, 154, 40),
+    )
+    draw.text((rx0 + px - bb[0], cur_y + py - bb[1]), SITE_URL, font=font_web, fill=(11, 29, 31))
+    cur_y += th + py * 2 + 48
 
-    draw_centered(phone_line, 1165, font_phone, (243, 198, 79))
+    th = draw_centered(CONTACT_EMAIL, cur_y, font_email, (255, 255, 255))
+    cur_y += th + 32
+    draw_centered(CONTACT_PHONE, cur_y, font_phone, (243, 198, 79))
 
     img.save(out_path, "PNG")
     return out_path
@@ -282,9 +434,23 @@ def render_video(spec: dict, work_dir: Path) -> Path:
     slide_dur = float(spec.get("slide_duration") or 3.5)
     slide_dur = max(2.5, min(5.0, slide_dur))
     overlay = spec.get("overlay") or {}
+    source_type = str(spec.get("source_type") or "").strip().lower()
+    source_ref = str(spec.get("source_ref") or "").strip()
 
-    overlay_png = create_overlay_png(overlay, work_dir / "overlay.png")
-    outro_png = create_outro_card_png(overlay, work_dir / "outro.png")
+    logo_path = find_logo_file()
+    if logo_path:
+        print(f"[INFO] Using Exadas logo: {logo_path}")
+    else:
+        print("[WARN] Logo not found (upload assets/logo.png or logo.png to enable logo branding).")
+
+    overlay_png = create_overlay_png(overlay, work_dir / "overlay.png", logo_path=logo_path)
+    outro_png = create_outro_card_png(
+        overlay,
+        work_dir / "outro.png",
+        source_type=source_type,
+        source_ref=source_ref,
+        logo_path=logo_path,
+    )
 
     slide_clips: list[Path] = []
     for idx, img_url in enumerate(images[:6]):
