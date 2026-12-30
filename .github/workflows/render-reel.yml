@@ -1,0 +1,52 @@
+name: Render & Publish Exadas Reel
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: 'Joomla video job ID'
+        required: true
+        type: string
+      job_token:
+        description: 'Authenticated job token'
+        required: true
+        type: string
+      joomla_base_url:
+        description: 'Joomla site base URL'
+        required: true
+        type: string
+
+concurrency:
+  group: exadas-reel-${{ inputs.job_id }}
+  cancel-in-progress: false
+
+jobs:
+  render-reel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout worker repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg & Unicode Greek/Latin Fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core fonts-liberation
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet pillow requests
+
+      - name: Render Full HD Reel & Sync Back to Joomla
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          JOB_TOKEN: ${{ inputs.job_token }}
+          JOOMLA_BASE_URL: ${{ inputs.joomla_base_url }}
+        run: |
+          python scripts/render_and_publish.py
