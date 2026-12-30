@@ -35,13 +35,32 @@ jobs:
 
       - name: Install FFmpeg & Unicode Greek/Latin Fonts
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core fonts-liberation
+          NEED_PKG=""
+          command -v ffmpeg >/dev/null 2>&1 || NEED_PKG="$NEED_PKG ffmpeg"
+
+          HAS_FONT=0
+          if [ -f /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf ] && [ -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ]; then
+            HAS_FONT=1
+          elif [ -f /usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf ] && [ -f /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf ]; then
+            HAS_FONT=1
+          elif [ -f /usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf ] && [ -f /usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf ]; then
+            HAS_FONT=1
+          fi
+          [ "$HAS_FONT" -eq 1 ] || NEED_PKG="$NEED_PKG fonts-dejavu-core"
+
+          if [ -z "$NEED_PKG" ]; then
+            echo "FFmpeg and Greek/Unicode fonts already pre-installed — skipping apt-get."
+            exit 0
+          fi
+
+          echo "Installing missing packages:$NEED_PKG"
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::http::Timeout=15 -o Acquire::Retries=2 update -qq || true
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::http::Timeout=15 -o Acquire::Retries=2 install -y -qq $NEED_PKG
 
       - name: Install Python dependencies
         run: |
-          python -m pip install --quiet --upgrade pip
-          pip install --quiet pillow requests
+          python -m pip install --disable-pip-version-check --quiet pillow requests
 
       - name: Render Full HD Reel & Sync Back to Joomla
         env:
