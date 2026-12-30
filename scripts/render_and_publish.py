@@ -4,8 +4,9 @@ Exadas Real Estate & Construction — Automated Vertical Reel & YouTube Shorts R
 Runs on GitHub Actions (0 EUR / month, 0 load on Joomla shared hosting).
 - Fetches authenticated job spec from Joomla (com_exadassocial v1.5.0)
 - Renders crisp 1080x1920 30fps Full HD H.264 MP4 with smooth Ken Burns pan/zoom,
-  permanent bottom-left Exadas logo badge, Greek & English Unicode lower-third overlays,
-  branded Exadas closing card (logo, property Ref, site, email, phone), crossfades, and optional music
+  permanent transparent top-right Exadas logo (no background box), Greek & English Unicode
+  lower-third overlays, branded Exadas closing card (transparent logo, property Ref, site,
+  email, phone), crossfades, and optional music
 - Uploads MP4 back to Joomla in 1.5MB chunks (safe for any PHP upload_max_filesize)
 - Triggers atomic platform publish steps (YouTube Shorts, Facebook Reels, Instagram Reels)
 - Always triggers cleanup so temporary MP4 files never accumulate on the web server
@@ -23,7 +24,7 @@ import time
 from pathlib import Path
 
 import requests
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 WIDTH = 1080
 HEIGHT = 1920
@@ -73,52 +74,71 @@ def find_logo_file() -> Path | None:
     return None
 
 
-def paste_logo_card(
+def load_trimmed_logo(logo_path: Path, max_w: int, max_h: int) -> Image.Image:
+    """Load transparent logo, auto-trim any empty transparent margins, and resize crisply."""
+    with Image.open(logo_path) as raw_logo:
+        logo = raw_logo.convert("RGBA")
+        alpha = logo.getchannel("A")
+        mask = alpha.point(lambda a: 255 if a > 15 else 0)
+        bbox = mask.getbbox()
+        if bbox:
+            logo = logo.crop(bbox)
+        scale = min(max_w / max(1, logo.width), max_h / max(1, logo.height))
+        nw = max(1, int(round(logo.width * scale)))
+        nh = max(1, int(round(logo.height * scale)))
+        return logo.resize((nw, nh), Image.Resampling.LANCZOS)
+
+
+def paste_logo_transparent(
     base_img: Image.Image,
     logo_path: Path,
     x: int,
     y: int,
-    card_w: int,
-    card_h: int,
-    radius: int = 24,
-    pad: int = 16,
-    bg_alpha: int = 238,
-    border_w: int = 3,
-) -> None:
-    """Composite a crisp Exadas logo inside a frosted white rounded card with gold border."""
+    max_w: int,
+    max_h: int,
+    align_right: bool = False,
+    align_center: bool = False,
+    shadow_alpha: int = 120,
+    shadow_blur: int = 6,
+) -> tuple[int, int]:
+    """
+    Composite the transparent Exadas logo directly onto base_img with NO background box,
+    adding only a subtle soft drop-shadow around the logo's own shape for legibility on any photo.
+    Returns (placed_width, placed_height).
+    """
+    logo = load_trimmed_logo(logo_path, max_w=max_w, max_h=max_h)
+    nw, nh = logo.size
+
+    if align_center:
+        px = x + (max_w - nw) // 2
+    elif align_right:
+        px = x - nw
+    else:
+        px = x
+    py = y
+
     layer = Image.new("RGBA", base_img.size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
 
-    d.rounded_rectangle(
-        [x + 4, y + 6, x + card_w + 4, y + card_h + 6],
-        radius=radius,
-        fill=(0, 0, 0, 85),
-    )
-    d.rounded_rectangle(
-        [x, y, x + card_w, y + card_h],
-        radius=radius,
-        fill=(255, 255, 255, bg_alpha),
-        outline=(196, 154, 40, 235),
-        width=border_w,
-    )
+    if shadow_alpha > 0:
+        alpha_ch = logo.getchannel("A")
+        scaled_alpha = alpha_ch.point(lambda a: int(a * (shadow_alpha / 255.0)))
+        shadow = Image.new("RGBA", logo.size, (0, 0, 0, 0))
+        shadow.putalpha(scaled_alpha)
+        pad = shadow_blur * 3
+        shadow_canvas = Image.new("RGBA", (nw + pad * 2, nh + pad * 2), (0, 0, 0, 0))
+        shadow_canvas.paste(shadow, (pad, pad))
+        shadow_canvas = shadow_canvas.filter(ImageFilter.GaussianBlur(radius=shadow_blur))
+        layer.alpha_composite(shadow_canvas, (px - pad + 2, py - pad + 4))
 
-    with Image.open(logo_path) as raw_logo:
-        logo = raw_logo.convert("RGBA")
-        max_w = max(1, card_w - pad * 2)
-        max_h = max(1, card_h - pad * 2)
-        scale = min(max_w / logo.width, max_h / logo.height)
-        nw = max(1, int(round(logo.width * scale)))
-        nh = max(1, int(round(logo.height * scale)))
-        logo = logo.resize((nw, nh), Image.Resampling.LANCZOS)
-        lx = x + (card_w - nw) // 2
-        ly = y + (card_h - nh) // 2
-        layer.alpha_composite(logo, (lx, ly))
+    layer.alpha_composite(logo, (px, py))
 
     if base_img.mode != "RGBA":
         comp = Image.alpha_composite(base_img.convert("RGBA"), layer)
         base_img.paste(comp.convert(base_img.mode))
     else:
         base_img.alpha_composite(layer)
+
+    return nw, nh
 
 
 def joomla_url(base_url: str, task: str, params: dict) -> str:
@@ -220,23 +240,23 @@ def create_overlay_png(overlay: dict, out_path: Path, logo_path: Path | None = N
     Create a sleek 1080x1920 transparent RGBA overlay with:
     - Subtle top & bottom dark gradients for clean legibility
     - Branded top pill badge (EXADAS • RETHYMNO CRETE)
-    - Clean lower-third title + subtitle
-    - Permanent Exadas logo badge at bottom-left, clear of Reels/Shorts bottom UI
+    - Permanent transparent Exadas logo at top-right (larger, no white background box)
+    - Clean lower-third title + subtitle safely above Reels/Shorts bottom UI
     """
     img = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    for y in range(260):
-        alpha = int(125 * (1.0 - y / 260.0) ** 1.4)
+    for y in range(280):
+        alpha = int(125 * (1.0 - y / 280.0) ** 1.4)
         draw.line([(0, y), (WIDTH, y)], fill=(11, 29, 31, alpha))
 
-    for y in range(1140, HEIGHT):
-        prog = (y - 1140) / float(HEIGHT - 1140)
-        alpha = int(215 * (prog ** 1.25))
+    for y in range(1220, HEIGHT):
+        prog = (y - 1220) / float(HEIGHT - 1220)
+        alpha = int(205 * (prog ** 1.25))
         draw.line([(0, y), (WIDTH, y)], fill=(11, 29, 31, alpha))
 
     font_badge = ImageFont.truetype(find_font(bold=True), 28)
-    font_hook = ImageFont.truetype(find_font(bold=True), 52)
+    font_hook = ImageFont.truetype(find_font(bold=True), 54)
     font_sub = ImageFont.truetype(find_font(bold=False), 34)
 
     badge_text = (overlay.get("badge") or "EXADAS • RETHYMNO CRETE").strip().upper()
@@ -255,21 +275,27 @@ def create_overlay_png(overlay: dict, out_path: Path, logo_path: Path | None = N
     )
     draw.text((x0 + pad_x - bbox[0], y0 + pad_y - bbox[1]), badge_text, font=font_badge, fill=(243, 198, 79, 255))
 
+    if logo_path and logo_path.is_file():
+        paste_logo_transparent(
+            img,
+            logo_path,
+            x=WIDTH - 52,
+            y=205,
+            max_w=240,
+            max_h=270,
+            align_right=True,
+            shadow_alpha=125,
+            shadow_blur=6,
+        )
+
     hook_raw = (overlay.get("hook") or "Exadas Crete").strip()
     sub_raw = (overlay.get("subtitle") or "Rethymno, Crete • Since 2005").strip()
 
     hook_lines = textwrap.wrap(hook_raw, width=25)[:2]
     sub_lines = textwrap.wrap(sub_raw, width=38)[:2]
 
-    block_h = len(hook_lines) * 64 + len(sub_lines) * 46 + 24
-
-    if logo_path and logo_path.is_file():
-        logo_card_w, logo_card_h = 166, 178
-        logo_x = 64
-        logo_y = 1475
-        base_y = logo_y - block_h - 30
-    else:
-        base_y = 1365
+    base_y = 1365
+    block_h = len(hook_lines) * 66 + len(sub_lines) * 46 + 24
 
     draw.rounded_rectangle(
         [64, base_y, 76, base_y + block_h],
@@ -281,27 +307,13 @@ def create_overlay_png(overlay: dict, out_path: Path, logo_path: Path | None = N
     for line in hook_lines:
         draw.text((100, cur_y + 2), line, font=font_hook, fill=(0, 0, 0, 160))
         draw.text((98, cur_y), line, font=font_hook, fill=(255, 255, 255, 255))
-        cur_y += 64
+        cur_y += 66
 
     cur_y += 12
     for line in sub_lines:
         draw.text((100, cur_y + 2), line, font=font_sub, fill=(0, 0, 0, 160))
         draw.text((98, cur_y), line, font=font_sub, fill=(243, 198, 79, 255))
         cur_y += 46
-
-    if logo_path and logo_path.is_file():
-        paste_logo_card(
-            img,
-            logo_path,
-            x=logo_x,
-            y=logo_y,
-            card_w=logo_card_w,
-            card_h=logo_card_h,
-            radius=24,
-            pad=14,
-            bg_alpha=235,
-            border_w=3,
-        )
 
     img.save(out_path, "PNG")
     return out_path
@@ -314,7 +326,7 @@ def create_outro_card_png(
     source_ref: str = "",
     logo_path: Path | None = None,
 ) -> Path:
-    """Create a crisp branded Exadas 1080x1920 closing card with logo, Ref code, site, email & phone."""
+    """Create a crisp branded Exadas 1080x1920 closing card with transparent logo, Ref code, site, email & phone."""
     img = Image.new("RGB", (WIDTH, HEIGHT), (11, 29, 31))
     draw = ImageDraw.Draw(img)
 
@@ -347,23 +359,21 @@ def create_outro_card_png(
         return bb[3] - bb[1]
 
     if logo_path and logo_path.is_file():
-        card_w, card_h = 370, 390
-        card_x = (WIDTH - card_w) // 2
-        card_y = 380
-        paste_logo_card(
+        logo_box_w, logo_box_h = 380, 410
+        logo_y = 355
+        _, placed_h = paste_logo_transparent(
             img,
             logo_path,
-            x=card_x,
-            y=card_y,
-            card_w=card_w,
-            card_h=card_h,
-            radius=40,
-            pad=32,
-            bg_alpha=255,
-            border_w=4,
+            x=(WIDTH - logo_box_w) // 2,
+            y=logo_y,
+            max_w=logo_box_w,
+            max_h=logo_box_h,
+            align_center=True,
+            shadow_alpha=110,
+            shadow_blur=8,
         )
         draw = ImageDraw.Draw(img)
-        cur_y = card_y + card_h + 56
+        cur_y = logo_y + placed_h + 52
     else:
         draw_centered("EXADAS", 540, font_brand, (243, 198, 79))
         cur_y = 655
